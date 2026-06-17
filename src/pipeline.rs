@@ -1,5 +1,7 @@
 use crate::cache::Cache;
 use crate::compute_node::ComputeNode;
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
 
 #[derive(Debug)]
 pub enum PipelineError {
@@ -22,13 +24,21 @@ impl std::error::Error for PipelineError {}
 /// [`run`](Pipeline::run) (or explicit [`build`](Pipeline::build)) the
 /// pipeline topologically sorts them by read/write dependencies using
 /// Kahn's algorithm. Subsequent runs reuse the cached order.
-pub struct Pipeline<C: Cache> {
-    nodes: Vec<Box<dyn ComputeNode<C>>>,
+///
+/// The sort is **stable**: among nodes that are mutually independent (or
+/// simultaneously ready), the one added first runs first. This makes the
+/// execution order deterministic and lets callers use add-order as an
+/// intentional tiebreak where the data dependencies leave order unconstrained.
+///
+/// `Ctx` is an out-of-cache context threaded into every node's `compute`
+/// (see [`ComputeNode`]). It defaults to `()`.
+pub struct Pipeline<C: Cache, Ctx = ()> {
+    nodes: Vec<Box<dyn ComputeNode<C, Ctx>>>,
     exec_order: Vec<usize>,
     sorted: bool,
 }
 
-impl<C: Cache> Pipeline<C> {
+impl<C: Cache, Ctx> Pipeline<C, Ctx> {
     pub fn new() -> Self {
         Self {
             nodes: Vec::new(),
@@ -37,7 +47,7 @@ impl<C: Cache> Pipeline<C> {
         }
     }
 
-    pub fn add_node(&mut self, node: Box<dyn ComputeNode<C>>) {
+    pub fn add_node(&mut self, node: Box<dyn ComputeNode<C, Ctx>>) {
         self.nodes.push(node);
         self.sorted = false;
     }
@@ -46,6 +56,10 @@ impl<C: Cache> Pipeline<C> {
     ///
     /// Edge rule: if node `i` writes a column that node `j` reads,
     /// then `i` must execute before `j`.
+    ///
+    /// Ties (multiple nodes ready at once) are broken by **add order** — the
+    /// node with the lowest index goes first — so the result is deterministic
+    /// and respects insertion order wherever dependencies don't dictate it.
     #[allow(clippy::needless_range_loop)]
     pub fn build(&mut self) -> Result<(), PipelineError> {
         let n = self.nodes.len();
@@ -67,19 +81,21 @@ impl<C: Cache> Pipeline<C> {
         self.exec_order.clear();
         self.exec_order.reserve(n);
 
-        let mut queue: Vec<usize> = Vec::new();
+        // Min-heap on node index: among ready nodes, always emit the lowest
+        // index first → stable, insertion-order-respecting topological order.
+        let mut ready: BinaryHeap<Reverse<usize>> = BinaryHeap::new();
         for (i, &deg) in in_degree.iter().enumerate() {
             if deg == 0 {
-                queue.push(i);
+                ready.push(Reverse(i));
             }
         }
 
-        while let Some(u) = queue.pop() {
+        while let Some(Reverse(u)) = ready.pop() {
             self.exec_order.push(u);
             for &v in &adj[u] {
                 in_degree[v] -= 1;
                 if in_degree[v] == 0 {
-                    queue.push(v);
+                    ready.push(Reverse(v));
                 }
             }
         }
@@ -92,16 +108,16 @@ impl<C: Cache> Pipeline<C> {
         Ok(())
     }
 
-    /// Execute all nodes in dependency order.
+    /// Execute all nodes in dependency order, threading `ctx` to each node.
     ///
     /// Lazily builds the execution order on first call.
-    pub fn run(&mut self, cache: &mut C) {
+    pub fn run(&mut self, cache: &mut C, ctx: &mut Ctx) {
         if !self.sorted {
             self.build().expect("pipeline has circular dependencies");
         }
         let (nodes, order) = (&mut self.nodes, &self.exec_order);
         for &idx in order {
-            nodes[idx].compute(cache);
+            nodes[idx].compute(cache, ctx);
         }
     }
 
@@ -124,7 +140,16 @@ impl<C: Cache> Pipeline<C> {
     }
 }
 
-impl<C: Cache> Default for Pipeline<C> {
+impl<C: Cache> Pipeline<C, ()> {
+    /// Convenience for context-free pipelines (`Ctx = ()`): run without
+    /// having to thread a `&mut ()`.
+    #[inline]
+    pub fn run_unit(&mut self, cache: &mut C) {
+        self.run(cache, &mut ());
+    }
+}
+
+impl<C: Cache, Ctx> Default for Pipeline<C, Ctx> {
     fn default() -> Self {
         Self::new()
     }

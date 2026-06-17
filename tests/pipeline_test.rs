@@ -48,7 +48,7 @@ where
     fn writes(&self) -> u128 {
         shared_flags::SIGNAL
     }
-    fn compute(&mut self, cache: &mut C) {
+    fn compute(&mut self, cache: &mut C, _ctx: &mut ()) {
         let view =
             CacheView::<C, { shared_flags::BOOK }, { shared_flags::SIGNAL }>::new(cache);
         for i in 0..view.num_rows() {
@@ -76,7 +76,7 @@ where
     fn writes(&self) -> u128 {
         shared_flags::RISK
     }
-    fn compute(&mut self, cache: &mut C) {
+    fn compute(&mut self, cache: &mut C, _ctx: &mut ()) {
         let view =
             CacheView::<C, { shared_flags::SIGNAL }, { shared_flags::RISK }>::new(cache);
         for i in 0..view.num_rows() {
@@ -104,7 +104,7 @@ where
     fn writes(&self) -> u128 {
         shared_flags::RISK
     }
-    fn compute(&mut self, cache: &mut C) {
+    fn compute(&mut self, cache: &mut C, _ctx: &mut ()) {
         let view =
             CacheView::<C, { shared_flags::BOOK }, { shared_flags::RISK }>::new(cache);
         for i in 0..view.num_rows() {
@@ -132,7 +132,7 @@ where
     fn writes(&self) -> u128 {
         shared_flags::SIGNAL
     }
-    fn compute(&mut self, cache: &mut C) {
+    fn compute(&mut self, cache: &mut C, _ctx: &mut ()) {
         let view =
             CacheView::<C, { shared_flags::BOOK }, { shared_flags::SIGNAL }>::new(cache);
         for i in view.col::<{ shared_flags::BOOK }>().changed_rows() {
@@ -160,7 +160,7 @@ where
     fn writes(&self) -> u128 {
         shared_flags::SIGNAL
     }
-    fn compute(&mut self, cache: &mut C) {
+    fn compute(&mut self, cache: &mut C, _ctx: &mut ()) {
         let view =
             CacheView::<C, { shared_flags::BOOK }, { shared_flags::SIGNAL }>::new(cache);
         for i in view.col::<{ shared_flags::BOOK }>().changed_rows() {
@@ -192,7 +192,7 @@ fn pipeline_toposort_and_run() {
     cache.book.get_mut(1).size = 20;
     cache.book.touch(1, &mut cache.dirty);
 
-    pipeline.run(&mut cache);
+    pipeline.run_unit(&mut cache);
 
     // Signal = price * 2
     assert!((*cache.signal.get(0) - 200.0).abs() < 1e-9);
@@ -217,7 +217,7 @@ fn pipeline_cycle_detection() {
         fn name(&self) -> &str { "A" }
         fn reads(&self) -> u128 { TestCache::SIGNAL }
         fn writes(&self) -> u128 { TestCache::BOOK }
-        fn compute(&mut self, _cache: &mut TestCache) {}
+        fn compute(&mut self, _cache: &mut TestCache, _ctx: &mut ()) {}
     }
 
     struct NodeB;
@@ -225,7 +225,7 @@ fn pipeline_cycle_detection() {
         fn name(&self) -> &str { "B" }
         fn reads(&self) -> u128 { TestCache::BOOK }
         fn writes(&self) -> u128 { TestCache::SIGNAL }
-        fn compute(&mut self, _cache: &mut TestCache) {}
+        fn compute(&mut self, _cache: &mut TestCache, _ctx: &mut ()) {}
     }
 
     let mut pipeline = Pipeline::new();
@@ -241,7 +241,7 @@ fn pipeline_empty() {
     let mut pipeline: Pipeline<TestCache> = Pipeline::new();
     let mut cache = TestCache::new();
     cache.resize(1);
-    pipeline.run(&mut cache);
+    pipeline.run_unit(&mut cache);
     assert_eq!(pipeline.exec_order().len(), 0);
 }
 
@@ -272,7 +272,7 @@ fn pipeline_changed_rows_only() {
 
     let mut pipeline = Pipeline::new();
     pipeline.add_node(Box::new(SparseSignalNode));
-    pipeline.run(&mut cache);
+    pipeline.run_unit(&mut cache);
 
     // Rows 1 and 3 were processed: signal = price * 2
     assert!((*cache.signal.get(1) - 40.0).abs() < 1e-9);
@@ -296,7 +296,7 @@ fn pipeline_unchecked_access() {
 
     let mut pipeline = Pipeline::new();
     pipeline.add_node(Box::new(UncheckedSignalNode));
-    pipeline.run(&mut cache);
+    pipeline.run_unit(&mut cache);
 
     assert!((*cache.signal.get(0) - 20.0).abs() < 1e-9);
     assert!((*cache.signal.get(2) - 60.0).abs() < 1e-9);
@@ -345,7 +345,7 @@ impl ComputeNode<EventCache> for SpreadSignalNode {
     fn writes(&self) -> u128 {
         EventCache::SIGNAL
     }
-    fn compute(&mut self, cache: &mut EventCache) {
+    fn compute(&mut self, cache: &mut EventCache, _ctx: &mut ()) {
         let view =
             CacheView::<EventCache, { EventCache::BOOK }, { EventCache::SIGNAL }>::new(cache);
         for i in view.col::<{ EventCache::BOOK }>().changed_rows() {
@@ -378,7 +378,7 @@ fn pipeline_event_flags() {
 
     let mut pipeline = Pipeline::new();
     pipeline.add_node(Box::new(SpreadSignalNode));
-    pipeline.run(&mut cache);
+    pipeline.run_unit(&mut cache);
 
     // Row 0 had SPREAD_CHANGE -> signal computed
     assert!((*cache.signal.get(0) - 1000.0).abs() < 1e-9);
@@ -452,7 +452,7 @@ fn generic_nodes_on_different_cache() {
     let mut pipeline: Pipeline<SimCache> = Pipeline::new();
     pipeline.add_node(Box::new(RiskNode));
     pipeline.add_node(Box::new(SignalNode));
-    pipeline.run(&mut cache);
+    pipeline.run_unit(&mut cache);
 
     // Signal = price * 2
     assert!((*cache.signal.get(0) - 100.0).abs() < 1e-9);

@@ -46,6 +46,42 @@ impl ColumnValue for f32 {
     }
 }
 
+// Blanket impls for common container/wrapper column types, so cells like
+// `Option<RiskAction>`, `Vec<Order>`, or `HashMap<K, Plan>` can use `set()`
+// (change-detecting writes) as long as their element type is `ColumnValue`.
+
+impl<T: ColumnValue> ColumnValue for Option<T> {
+    #[inline]
+    fn value_eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Some(a), Some(b)) => a.value_eq(b),
+            (None, None) => true,
+            _ => false,
+        }
+    }
+}
+
+impl<T: ColumnValue> ColumnValue for Vec<T> {
+    #[inline]
+    fn value_eq(&self, other: &Self) -> bool {
+        self.len() == other.len() && self.iter().zip(other).all(|(a, b)| a.value_eq(b))
+    }
+}
+
+impl<K, V> ColumnValue for std::collections::HashMap<K, V>
+where
+    K: core::hash::Hash + Eq,
+    V: ColumnValue,
+{
+    #[inline]
+    fn value_eq(&self, other: &Self) -> bool {
+        self.len() == other.len()
+            && self
+                .iter()
+                .all(|(k, v)| other.get(k).is_some_and(|o| v.value_eq(o)))
+    }
+}
+
 /// Columnar storage for a single data field across all rows.
 ///
 /// Tracks per-row changes and propagates dirty bits into a shared

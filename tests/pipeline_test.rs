@@ -210,6 +210,20 @@ fn pipeline_toposort_and_run() {
 }
 
 #[test]
+fn pipeline_format_dag() {
+    let mut pipeline: Pipeline<TestCache> = Pipeline::new();
+
+    // Add in reverse dependency order to verify the printed order is topo-sorted.
+    pipeline.add_node(Box::new(RiskNode));
+    pipeline.add_node(Box::new(SignalNode));
+
+    assert_eq!(
+        pipeline.format_dag().unwrap(),
+        "Pipeline DAG:\n  execution_order: Signal -> Risk\n  edges:\n    Signal -> Risk\n"
+    );
+}
+
+#[test]
 fn pipeline_cycle_detection() {
     // Create a cycle: A reads what B writes, B reads what A writes
     struct NodeA;

@@ -2,6 +2,7 @@ use crate::cache::Cache;
 use crate::compute_node::ComputeNode;
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
+use std::fmt::Write as _;
 
 #[derive(Debug)]
 pub enum PipelineError {
@@ -52,6 +53,26 @@ impl<C: Cache, Ctx> Pipeline<C, Ctx> {
         self.sorted = false;
     }
 
+    fn dependency_graph(&self) -> (Vec<Vec<usize>>, Vec<usize>) {
+        let n = self.nodes.len();
+        let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
+        let mut in_degree: Vec<usize> = vec![0; n];
+
+        for (i, from) in self.nodes.iter().enumerate() {
+            for (j, to) in self.nodes.iter().enumerate() {
+                if i == j {
+                    continue;
+                }
+                if (to.reads() & from.writes()) != 0 {
+                    adj[i].push(j);
+                    in_degree[j] += 1;
+                }
+            }
+        }
+
+        (adj, in_degree)
+    }
+
     /// Build the execution order via topological sort.
     ///
     /// Edge rule: if node `i` writes a column that node `j` reads,
@@ -60,23 +81,9 @@ impl<C: Cache, Ctx> Pipeline<C, Ctx> {
     /// Ties (multiple nodes ready at once) are broken by **add order** — the
     /// node with the lowest index goes first — so the result is deterministic
     /// and respects insertion order wherever dependencies don't dictate it.
-    #[allow(clippy::needless_range_loop)]
     pub fn build(&mut self) -> Result<(), PipelineError> {
         let n = self.nodes.len();
-        let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
-        let mut in_degree: Vec<usize> = vec![0; n];
-
-        for i in 0..n {
-            for j in 0..n {
-                if i == j {
-                    continue;
-                }
-                if (self.nodes[j].reads() & self.nodes[i].writes()) != 0 {
-                    adj[i].push(j);
-                    in_degree[j] += 1;
-                }
-            }
-        }
+        let (adj, mut in_degree) = self.dependency_graph();
 
         self.exec_order.clear();
         self.exec_order.reserve(n);
@@ -105,6 +112,60 @@ impl<C: Cache, Ctx> Pipeline<C, Ctx> {
         }
 
         self.sorted = true;
+        Ok(())
+    }
+
+    /// Return a printable representation of the dependency DAG.
+    ///
+    /// This builds the pipeline first if needed, so the execution order shown is
+    /// the same topological order [`run`](Pipeline::run) will use.
+    pub fn format_dag(&mut self) -> Result<String, PipelineError> {
+        if !self.sorted {
+            self.build()?;
+        }
+
+        let (adj, _) = self.dependency_graph();
+        let mut out = String::new();
+
+        writeln!(&mut out, "Pipeline DAG:").expect("writing to String cannot fail");
+        write!(&mut out, "  execution_order: ").expect("writing to String cannot fail");
+        if self.exec_order.is_empty() {
+            writeln!(&mut out, "(empty)").expect("writing to String cannot fail");
+        } else {
+            for (pos, &idx) in self.exec_order.iter().enumerate() {
+                if pos > 0 {
+                    write!(&mut out, " -> ").expect("writing to String cannot fail");
+                }
+                write!(&mut out, "{}", self.nodes[idx].name())
+                    .expect("writing to String cannot fail");
+            }
+            writeln!(&mut out).expect("writing to String cannot fail");
+        }
+
+        let mut has_edges = false;
+        writeln!(&mut out, "  edges:").expect("writing to String cannot fail");
+        for (from_idx, to_indices) in adj.iter().enumerate() {
+            for &to_idx in to_indices {
+                has_edges = true;
+                writeln!(
+                    &mut out,
+                    "    {} -> {}",
+                    self.nodes[from_idx].name(),
+                    self.nodes[to_idx].name()
+                )
+                .expect("writing to String cannot fail");
+            }
+        }
+        if !has_edges {
+            writeln!(&mut out, "    (none)").expect("writing to String cannot fail");
+        }
+
+        Ok(out)
+    }
+
+    /// Print the dependency DAG to stdout.
+    pub fn print_dag(&mut self) -> Result<(), PipelineError> {
+        print!("{}", self.format_dag()?);
         Ok(())
     }
 
